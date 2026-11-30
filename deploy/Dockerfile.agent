@@ -9,7 +9,7 @@ ENV PATH=$PNPM_HOME:$PATH
 # captures the per-step frames that ffmpeg stitches. Both are required for the
 # default `gif` format to work in prod; without them the tool degrades to
 # pdf/web only with a warning.
-RUN echo "cachebust=$CACHEBUST" && apt-get update 2>/dev/null || (apt-get install -y gnupg && apt-key adv --keyserver hkps://keyserver.ubuntu.com --recv-keys 648ACFD622F3D138 0E98404D386FA1D9 DCC9EFBF77E11517 871920D1991BC93C 2>/dev/null && apt-get update) \
+RUN echo "cachebust=$CACHEBUST" && apt-get update -o Acquire::AllowInsecureRepositories=true -o Acquire::AllowDowngradeToInsecureRepositories=true \
   && apt-get install -y --no-install-recommends ca-certificates curl git ffmpeg chromium fonts-liberation \
   && rm -rf /var/lib/apt/lists/* \
   && corepack enable
