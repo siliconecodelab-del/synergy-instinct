@@ -1148,11 +1148,9 @@ log.info("snapshot.pushed", { handle: snapHandle });
       // The bearer token only has to be a valid Supabase session; ownership is
       // not enforced here because the gateway user id is unguessable and the
       // gateway has no Supabase-side link to compare against.
-      // The path identifies the gateway user by handle. Look up by handle,
-      // then find the snapshot stored under that handle.
-      const user = opts.store.byHandle(targetUserId);
-      if (!user) return json(res, 404, { error: "no snapshot stored for this user" });
-      const snapHandle = user.handle;
+      // Look up the user by id, then find the snapshot stored under their handle.
+      const user = opts.store.get(targetUserId);
+      const snapHandle = user?.handle;
       if (!snapHandle) return json(res, 404, { error: "no snapshot stored for this user" });
       const snap = agentSnapshots.get(snapHandle);
       if (!snap) return json(res, 404, { error: "no snapshot stored for this user" });
