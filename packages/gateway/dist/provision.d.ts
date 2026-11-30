@@ -13,7 +13,7 @@ export declare const DEFAULT_IDLE_TTL_SECONDS = 900;
  */
 export declare const MARITIME_AGENT_PORT = 18789;
 /** Matches deploy/.env.example and core's DEFAULT_TOOLKITS. Linear is Composio-managed; custom_oxygen is the gateway's DCR toolkit. */
-export declare const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,custom_oxygen";
+export declare const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,apollo,custom_oxygen";
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with INSTINCT_MARITIME_MODEL. */
 export declare const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
 export interface ProvisionInput {
@@ -113,7 +113,61 @@ export declare class MaritimeApiError extends Error {
     readonly detail: string;
     constructor(status: number, detail: string);
 }
-export declare function maritimeRequest(deps: Pick<ProvisionDeps, "maritime" | "fetchImpl">, method: string, path: string, body?: unknown): Promise<unknown>;
+/** The Maritime facts a request needs: auth options plus the injected fetch. */
+export type MaritimeRequestDeps = Pick<ProvisionDeps, "maritime" | "fetchImpl">;
+/**
+ * Maritime agent states in which file writes (and /chat) are rejected with a
+ * 409 — the VM is still building or bouncing. Shared with the webhook relay,
+ * which holds messages in the durable inbox for the same window.
+ */
+export declare const AGENT_NOT_READY: Set<string>;
+/**
+ * Block until the agent accepts file writes: start it when it is stopped or
+ * sleeping, poll while it is deploying. Returns false when it never became
+ * writable within `timeoutMs` — every write past that point would be rejected
+ * and counted as skipped, so callers fail fast instead of burning the push.
+ * An unreadable status counts as writable: a transient API hiccup must not
+ * stall a push (same rule the relay applies to /chat).
+ */
+export declare function waitForAgentWritable(deps: MaritimeRequestDeps, agentId: string, log?: Logger, timeoutMs?: number, pollMs?: number): Promise<boolean>;
+export type AgentFileWrite = (path: string, content: string) => Promise<void>;
+export interface AgentFileWriterOptions {
+    /** Total budget for waiting out deploy windows across the whole push. Default 5 min. */
+    readyTimeoutMs?: number;
+    /** Status poll interval while waiting. Default 3 s. */
+    readyPollMs?: number;
+}
+/**
+ * A `files/write` client for one agent that survives Maritime's deploy window.
+ * A 409 ("Agent is deploying" / "Agent is stopped") waits for the agent to
+ * become writable, then retries with backoff. The wait shares one budget for
+ * the whole push: once it is exhausted the writer marks itself blocked and
+ * rejects immediately, so a stuck agent fails fast instead of re-waiting the
+ * timeout for every one of the ~160 brain files.
+ */
+export declare function agentFileWriter(deps: MaritimeRequestDeps, agentId: string, log?: Logger, opts?: AgentFileWriterOptions): AgentFileWrite;
+interface MaritimeAgentJson {
+    id?: string;
+    projectId?: string | null;
+    externalId?: string | null;
+}
+export declare function maritimeRequest(deps: MaritimeRequestDeps, method: string, path: string, body?: unknown): Promise<unknown>;
+export declare function createMaritimeAgent(user: UserRecord, deps: ProvisionDeps): Promise<MaritimeAgentJson>;
+/**
+ * Find or create one shared Maritime agent per template. Anonymous callers all
+ * talk to the same agent; conversation isolation comes from Maritime's
+ * `conversation_id` on each /chat, not from separate agents. This keeps the
+ * operator's bill to one VM per template instead of one per anonymous phone.
+ */
+export interface TemplateAgentInput {
+    templateId: string;
+}
+export interface TemplateAgentResult {
+    maritimeAgentId: string;
+}
+export declare function findOrCreateTemplateAgent(input: TemplateAgentInput, deps: Pick<ProvisionDeps, "maritime" | "fetchImpl" | "logger"> & {
+    template: GatewayTemplate;
+}): Promise<TemplateAgentResult>;
 /**
  * Recompute an agent's env and push only the keys that differ from what
  * Maritime already has. Secrets are never compared against Maritime's masked
@@ -161,4 +215,5 @@ export declare function healOxygenAccount(user: UserRecord, deps: Pick<Provision
  * on, so retries reuse the resources already saved for this person.
  */
 export declare function provisionUser(input: ProvisionInput, deps: ProvisionDeps): Promise<UserRecord>;
+export {};
 //# sourceMappingURL=provision.d.ts.map

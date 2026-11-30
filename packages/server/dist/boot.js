@@ -865,6 +865,12 @@ export async function boot(env, opts = {}) {
             };
             const initialSnap = await snapshot();
             void snapshotPush({ ...initialSnap, snapshotAt: new Date().toISOString() });
+            // Re-push periodically so a gateway restart (which wipes the in-memory
+            // snapshot map) is healed without recreating the VM. Only fires while awake.
+            const pushInterval = setInterval(() => {
+                void snapshot().then((s) => snapshotPush?.({ ...s, snapshotAt: new Date().toISOString() })).catch(() => undefined);
+            }, 5 * 60 * 1000);
+            pushInterval.unref();
         }
     }
     const stopScheduler = scheduler.start((entry) => runtime.runScheduled(entry));

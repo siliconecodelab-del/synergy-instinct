@@ -13,7 +13,7 @@ export const DEFAULT_IDLE_TTL_SECONDS = 900;
  */
 export const MARITIME_AGENT_PORT = 18789;
 /** Matches deploy/.env.example and core's DEFAULT_TOOLKITS. Linear is Composio-managed; custom_oxygen is the gateway's DCR toolkit. */
-export const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,custom_oxygen";
+export const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,apollo,custom_oxygen";
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with INSTINCT_MARITIME_MODEL. */
 export const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
 /**
@@ -130,12 +130,10 @@ export function agentEnvFor(user, deps) {
     if (!env.some((e) => e.key === "INSTINCT_AGENTRUN")) {
         env.push({ key: "INSTINCT_AGENTRUN", value: "1", isSecret: false });
     }
-    // Match the desktop flag the create body uses: an in-VM desktop when the VM
-    // has one (the historic default). A desktop-less agent still gets a hosted
-    // Maritime computer when a narrow computers key is available, via "auto"
-    // (desktopd -> maritime fallback); otherwise no computer at all.
+    // Every agent gets an in-VM desktop by default (4 GiB, 2 vCPU, XFCE + Chromium).
+    // A template may opt out with hardware.desktop: false; otherwise desktop is forced on.
     if (!env.some((e) => e.key === "INSTINCT_COMPUTER")) {
-        const desktop = deps.template ? deps.template.hardware.desktop : deps.maritime.desktop ?? true;
+        const desktop = deps.template ? deps.template.hardware.desktop ?? true : true;
         const mode = desktop ? "auto" : (deps.maritime.computersKey ? "auto" : "none");
         env.push({ key: "INSTINCT_COMPUTER", value: mode, isSecret: false });
     }
@@ -207,6 +205,122 @@ export class MaritimeApiError extends Error {
         this.name = "MaritimeApiError";
     }
 }
+/**
+ * Maritime agent states in which file writes (and /chat) are rejected with a
+ * 409 — the VM is still building or bouncing. Shared with the webhook relay,
+ * which holds messages in the durable inbox for the same window.
+ */
+export const AGENT_NOT_READY = new Set([
+    "building",
+    "deploying",
+    "starting",
+    "creating",
+    "pending",
+    "queued",
+    "provisioning",
+    "updating",
+    "restarting",
+]);
+/** States an explicit POST /start has to leave first ("Agent is stopped. Start it first."). */
+const AGENT_START_NEEDED = new Set(["stopped", "paused", "sleeping"]);
+/** How long a push waits in total for its agent to become writable. */
+const AGENT_READY_TIMEOUT_MS = 300_000;
+const AGENT_READY_POLL_MS = 3_000;
+/** Backoff between write retries (covers a status that reads idle but is not yet). */
+const WRITE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+/** Lower-cased agent status; undefined when unreadable (which never blocks a write). */
+async function readAgentStatus(deps, agentId) {
+    try {
+        const res = (await maritimeRequest(deps, "GET", `/api/agents/${encodeURIComponent(agentId)}`));
+        const status = res?.status;
+        return typeof status === "string" ? status.toLowerCase() : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Block until the agent accepts file writes: start it when it is stopped or
+ * sleeping, poll while it is deploying. Returns false when it never became
+ * writable within `timeoutMs` — every write past that point would be rejected
+ * and counted as skipped, so callers fail fast instead of burning the push.
+ * An unreadable status counts as writable: a transient API hiccup must not
+ * stall a push (same rule the relay applies to /chat).
+ */
+export async function waitForAgentWritable(deps, agentId, log, timeoutMs = AGENT_READY_TIMEOUT_MS, pollMs = AGENT_READY_POLL_MS) {
+    const deadline = Date.now() + timeoutMs;
+    let announced = false;
+    for (;;) {
+        const status = await readAgentStatus(deps, agentId);
+        let sleepMs = pollMs;
+        if (status && AGENT_START_NEEDED.has(status)) {
+            try {
+                await maritimeRequest(deps, "POST", `/api/agents/${encodeURIComponent(agentId)}/start`);
+                log?.info("agent.write_start", { agentId, status });
+                // A start flips the state quickly; don't wait a full poll for it.
+                sleepMs = Math.min(pollMs, 1_000);
+            }
+            catch {
+                // Already starting or running — the poll below covers it.
+            }
+        }
+        else if (!status || !AGENT_NOT_READY.has(status)) {
+            return true;
+        }
+        else if (!announced) {
+            announced = true;
+            log?.info("agent.write_waiting", { agentId, status });
+        }
+        if (Date.now() >= deadline) {
+            log?.warn("agent.write_not_writable", { agentId, status, timeoutMs });
+            return false;
+        }
+        await sleep(sleepMs);
+    }
+}
+/**
+ * A `files/write` client for one agent that survives Maritime's deploy window.
+ * A 409 ("Agent is deploying" / "Agent is stopped") waits for the agent to
+ * become writable, then retries with backoff. The wait shares one budget for
+ * the whole push: once it is exhausted the writer marks itself blocked and
+ * rejects immediately, so a stuck agent fails fast instead of re-waiting the
+ * timeout for every one of the ~160 brain files.
+ */
+export function agentFileWriter(deps, agentId, log, opts = {}) {
+    const readyTimeoutMs = opts.readyTimeoutMs ?? AGENT_READY_TIMEOUT_MS;
+    const readyPollMs = opts.readyPollMs ?? AGENT_READY_POLL_MS;
+    let waitDeadline;
+    let blocked;
+    return async (path, content) => {
+        if (blocked)
+            throw new MaritimeApiError(409, blocked);
+        for (let attempt = 0;; attempt++) {
+            try {
+                await maritimeRequest(deps, "PUT", `/api/agents/${encodeURIComponent(agentId)}/files/write`, { path, content });
+                return;
+            }
+            catch (err) {
+                if (!(err instanceof MaritimeApiError) || err.status !== 409 || attempt >= WRITE_RETRY_DELAYS_MS.length)
+                    throw err;
+                waitDeadline ??= Date.now() + readyTimeoutMs;
+                const remaining = waitDeadline - Date.now();
+                if (remaining <= 0) {
+                    blocked = `agent never became writable (${err.detail})`;
+                    throw err;
+                }
+                log?.info("agent.write_retry", { agentId, path, attempt: attempt + 1, error: err.detail });
+                if (!(await waitForAgentWritable(deps, agentId, log, remaining, readyPollMs))) {
+                    blocked = `agent never became writable (${err.detail})`;
+                    throw err;
+                }
+                await sleep(WRITE_RETRY_DELAYS_MS[attempt]);
+            }
+        }
+    };
+}
 export async function maritimeRequest(deps, method, path, body) {
     const f = deps.fetchImpl ?? globalThis.fetch;
     const base = (deps.maritime.baseUrl ?? DEFAULT_MARITIME_BASE_URL).replace(/\/+$/, "");
@@ -253,7 +367,7 @@ async function findMaritimeAgent(deps, externalId) {
             return a;
     return undefined;
 }
-async function createMaritimeAgent(user, deps) {
+export async function createMaritimeAgent(user, deps) {
     // Look first: a crash after the POST would otherwise create a second agent (and a second bill).
     const existing = await findMaritimeAgent(deps, user.id);
     if (existing)
@@ -273,6 +387,61 @@ async function createMaritimeAgent(user, deps) {
         throw err;
     }
 }
+export async function findOrCreateTemplateAgent(input, deps) {
+    const log = deps.logger ?? silentLogger;
+    const externalId = `tpl:${input.templateId}`;
+    // Look first: an existing template agent (crash-safe dedupe).
+    const existing = await findMaritimeAgent(deps, externalId);
+    if (existing?.id)
+        return { maritimeAgentId: existing.id };
+    try {
+        const user = {
+            id: externalId,
+            name: deps.template.title,
+            handle: `tpl-${input.templateId}`,
+            phone: "",
+            identityId: "",
+            identityApiKey: "",
+            signingKey: "",
+            createdAt: new Date().toISOString(),
+            status: "provisioning",
+            templateId: input.templateId,
+        };
+        const created = (await maritimeRequest(deps, "POST", "/api/agents", maritimeCreateBody(user, {
+            maritime: deps.maritime,
+            publicUrl: "",
+            template: deps.template,
+        })));
+        if (!created?.id)
+            throw new MaritimeApiError(500, "template agent create returned no id");
+        log.info("provision.template_agent_created", {
+            template: input.templateId,
+            agentId: created.id,
+            externalId,
+        });
+        // Push template skills best-effort; the writer waits out the deploy window.
+        if (deps.template.skills.length) {
+            await pushTemplateSkills(user, deps.template, {
+                inkbox: undefined,
+                maritime: deps.maritime,
+                publicUrl: "",
+                store: undefined,
+                fetchImpl: deps.fetchImpl,
+                logger: log,
+                template: deps.template,
+            }, log);
+        }
+        return { maritimeAgentId: created.id };
+    }
+    catch (err) {
+        if (err instanceof MaritimeApiError && err.status === 409) {
+            const raced = await findMaritimeAgent(deps, externalId);
+            if (raced?.id)
+                return { maritimeAgentId: raced.id };
+        }
+        throw err;
+    }
+}
 /**
  * Drop each template skill into the agent's extending skills dir. The agent
  * reads /data/skills every 30s and on each prompt, so no restart is needed;
@@ -283,20 +452,24 @@ async function createMaritimeAgent(user, deps) {
 async function pushTemplateSkills(user, template, deps, log) {
     if (!user.maritimeAgentId)
         return;
+    // A freshly created agent is still deploying: writes would answer
+    // "409 Agent is deploying" and every skill would be lost. The writer waits
+    // for the agent to become writable and retries, so the skills land.
+    const write = agentFileWriter(deps, user.maritimeAgentId, log);
     for (const skill of template.skills) {
-        try {
-            await maritimeRequest(deps, "PUT", `/api/agents/${encodeURIComponent(user.maritimeAgentId)}/files/write`, {
-                path: `/data/skills/${skill.name}/SKILL.md`,
-                content: skill.content,
-            });
-            log.info("provision.template_skill", { userId: user.id, skill: skill.name });
-        }
-        catch (err) {
-            log.warn("provision.template_skill_failed", {
-                userId: user.id,
-                skill: skill.name,
-                error: err instanceof Error ? err.message : String(err),
-            });
+        for (const file of skill.files) {
+            try {
+                await write(`/data/skills/${skill.name}/${file.relativePath}`, file.content);
+                log.info("provision.template_skill", { userId: user.id, skill: skill.name, file: file.relativePath });
+            }
+            catch (err) {
+                log.warn("provision.template_skill_failed", {
+                    userId: user.id,
+                    skill: skill.name,
+                    file: file.relativePath,
+                    error: err instanceof Error ? err.message : String(err),
+                });
+            }
         }
     }
 }
@@ -480,6 +653,7 @@ export async function provisionUser(input, deps) {
         // repo added after the first provision) lands on the next reconnect.
         if (user.brainRepo) {
             const agentId = user.maritimeAgentId;
+            const write = agentFileWriter(deps, agentId, log);
             // Ensure the agent is awake before pushing files.
             void (async () => {
                 try {
@@ -493,9 +667,7 @@ export async function provisionUser(input, deps) {
                         fetchImpl: deps.fetchImpl,
                         githubToken: deps.githubToken,
                         logger: log,
-                        write: async (path, content) => {
-                            await maritimeRequest(deps, "PUT", `/api/agents/${encodeURIComponent(agentId)}/files/write`, { path, content });
-                        },
+                        write,
                     });
                 }
                 catch (err) {
@@ -591,9 +763,7 @@ export async function provisionUser(input, deps) {
                     fetchImpl: deps.fetchImpl,
                     githubToken: deps.githubToken,
                     logger: log,
-                    write: async (path, content) => {
-                        await maritimeRequest(deps, "PUT", `/api/agents/${encodeURIComponent(agentId)}/files/write`, { path, content });
-                    },
+                    write: agentFileWriter(deps, agentId, log),
                 });
                 log.info("provision.brain_pushed", { userId: user.id, repo: user.brainRepo, ...pushed });
             }

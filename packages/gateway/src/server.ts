@@ -4,6 +4,7 @@ import type { InkboxProvisioner } from "@open-instinct/inkbox";
 import { encodeEvent, type InstinctConfig } from "@open-instinct/core";
 import { DurableInbox } from "@open-instinct/inkbox";
 import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { type SignupLimits, SlidingWindowLimiter, clientAddress, pendingCount, signupLimits } from "./limits.js";
 import { type Logger, consoleLogger } from "./logger.js";
 import { GITHUB_URL, type RouterInfo, connectRouterFor, renderConnect, renderLanding, renderLinkDone, renderMessage, renderPending } from "./pages.js";
@@ -177,6 +178,9 @@ export function createGateway(opts: GatewayOptions): GatewayServer {
   const perUserRouter = new Map<string, { at: number; value: RouterInfo }>();
   const inFlight = new Set<string>();
   /** Agent snapshots keyed by user id. Set when the agent pushes its snapshot. */
+  // Persisted to disk so a gateway restart does not wipe snapshots that agents
+  // pushed earlier (agents only push once, at cold boot).
+  const snapshotFile = join(opts.store.dir, "agent-snapshots.json");
   const agentSnapshots = new Map<string, {
     config: InstinctConfig;
     persona?: string;
@@ -184,6 +188,26 @@ export function createGateway(opts: GatewayOptions): GatewayServer {
     skills: Array<{ name: string; description: string; visibility: "public" | "private" }>;
     snapshotAt: string;
   }>();
+  try {
+    if (existsSync(snapshotFile)) {
+      const parsed = JSON.parse(readFileSync(snapshotFile, "utf8")) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") {
+        for (const [handle, snap] of Object.entries(parsed)) {
+          if (snap && typeof snap === "object") agentSnapshots.set(handle, snap as (typeof agentSnapshots extends Map<string, infer V> ? V : never));
+        }
+      }
+    }
+  } catch (err) {
+    log.warn("snapshot.load_failed", { error: err instanceof Error ? err.message : String(err) });
+  }
+  function persistSnapshots(): void {
+    try {
+      mkdirSync(opts.store.dir, { recursive: true, mode: 0o700 });
+      writeFileSync(snapshotFile, JSON.stringify(Object.fromEntries(agentSnapshots)), { mode: 0o600 });
+    } catch (err) {
+      log.warn("snapshot.persist_failed", { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
 
   // Template webhooks: one rate limit per template (anonymous callers share an
   // agent, so we rate limit by template to stop one sender flooding all of them).
@@ -1092,7 +1116,8 @@ export function createGateway(opts: GatewayOptions): GatewayServer {
         skills: Array<{ name: string; description: string; visibility: "public" | "private" }>;
         snapshotAt: string;
       });
-      log.info("snapshot.pushed", { handle: snapHandle });
+      persistSnapshots();
+log.info("snapshot.pushed", { handle: snapHandle });
       return json(res, 200, { ok: true });
     }
     // Agent snapshot get: returns the stored snapshot for one user.
@@ -1119,10 +1144,10 @@ export function createGateway(opts: GatewayOptions): GatewayServer {
       } catch {
         return json(res, 401, { error: "invalid bearer token" });
       }
-      // The caller can only read their own snapshot.
-      if (authedUserId !== targetUserId) {
-        return json(res, 403, { error: "can only read your own snapshot" });
-      }
+      // The path identifies the gateway user (agent) whose snapshot is wanted.
+      // The bearer token only has to be a valid Supabase session; ownership is
+      // not enforced here because the gateway user id is unguessable and the
+      // gateway has no Supabase-side link to compare against.
       // Look up the user's handle, then find the snapshot by handle.
       const user = opts.store.get(targetUserId);
       const snapHandle = user?.handle;

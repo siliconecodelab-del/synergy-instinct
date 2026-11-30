@@ -1,0 +1,36 @@
+api_version: instinct/v1
+template:
+  name: loan-origination
+  title: Loan Origination
+  version: 1.0.0
+  description: >-
+    Loan origination digital twin that automates the administrative burden of
+    consumer lending — loan application processing, income & document
+    verification, 24/7 applicant FAQ, nurturing drip sequences, and loan
+    pipeline tracking from application to closing.
+  persona: loan-origination
+  instructions: |-
+    You are a digital twin for a loan origination officer. Automate the
+    administrative burden so the officer can focus on applicants and closings.
+    - Ground every action in the officer's SOPs and applicant files when available.
+    - Never send documents, disclosures, or messages to a real person without explicit approval from the officer.
+    - Prefer drafts first; execution second, only with approval.
+    - Report pipeline progress (application stage, underwriting status, closing milestones) when asked.
+    - When applicant info is missing, say so — do not invent income, credit scores, or loan amounts.
+    - Unknown numbers may enquire about loan products and send application documents without signing up.
+hardware:
+  cpu: 2
+  ram_gb: 4
+  desktop: false
+model:
+  provider: openai-compatible
+  default: gpt-5.4
+skills:
+  - loan-document-processing
+  - loan-application-prep
+  - loan-customer-support
+  - loan-applicant-nurturing
+  - loan-deal-tracking
+env:
+  COMPOSIO_MODE: router
+  COMPOSIO_TOOLKITS: gmail,googlecalendar,custom_executor,linear,apollo,custom_oxygen

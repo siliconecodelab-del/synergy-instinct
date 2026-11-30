@@ -7,7 +7,7 @@ import { createGateway } from "./server.js";
 import { UserStore } from "./store.js";
 export const DEFAULT_AGENT_IMAGE = "ghcr.io/siliconecodelab-del/synergy-instinct-agent:latest";
 /** Send a proactive welcome iMessage on the first inbound message from a user. */
-async function sendWelcomeMessage(user) {
+async function sendWelcomeMessage(user, welcomeText) {
     try {
         const inkbox = new Inkbox({ apiKey: user.identityApiKey });
         const identity = await inkbox.getIdentity(user.handle);
@@ -15,7 +15,7 @@ async function sendWelcomeMessage(user) {
             return;
         await identity.sendIMessage({
             to: user.phone,
-            text: `Hi ${user.name}! I'm your Instinct agent (@${user.handle}). I'm here and ready to help — I can assist with outbound campaigns, company brain research, SOP generation, and more. What would you like to work on first?`,
+            text: welcomeText ?? `Hi ${user.name}! I'm your Instinct agent (@${user.handle}). I'm here and ready to help — what would you like to work on first?`,
         });
     }
     catch (err) {
@@ -95,6 +95,7 @@ export function readEnv(env) {
         executorMcpToken: env["EXECUTOR_MCP_TOKEN"] || undefined,
         postizMcpUrl: env["POSTIZ_MCP_URL"] || undefined,
         adminToken: env["GATEWAY_ADMIN_TOKEN"] || undefined,
+        templateWebhookSigningKey: env["GATEWAY_TEMPLATE_WEBHOOK_SIGNING_KEY"] || undefined,
         maritimeComputersKey: env["MARITIME_COMPUTERS_API_KEY"] || undefined,
         githubToken: env["GITHUB_TOKEN"] || undefined,
     };
@@ -218,6 +219,7 @@ export async function startGateway(cfg) {
         composio,
         githubToken: cfg.githubToken,
         adminToken: cfg.adminToken,
+        templateWebhookSigningKey: cfg.templateWebhookSigningKey,
         link: cfg.link,
         trustProxy: cfg.trustProxy,
         templateDir: cfg.templatesDir,
@@ -234,7 +236,20 @@ export async function startGateway(cfg) {
                 return;
             if (!user.phone || !user.identityApiKey)
                 return;
-            await sendWelcomeMessage(user);
+            // Template-aware welcome: load the registry so the greeting matches the
+            // agent's persona instead of always mentioning GTM/outbound campaigns.
+            let welcomeText;
+            try {
+                const { loadTemplateRegistry, defaultTemplateDir } = await import("./templates.js");
+                const reg = loadTemplateRegistry(cfg.templatesDir || defaultTemplateDir());
+                const tmpl = reg.get(user.templateId);
+                const title = tmpl?.title ?? "Instinct";
+                welcomeText = `Hi ${user.name}! I'm your ${title} agent (@${user.handle}). I'm here and ready to help — what would you like to work on first?`;
+            }
+            catch {
+                // Fall back to generic greeting if template lookup fails.
+            }
+            await sendWelcomeMessage(user, welcomeText);
             store.save({ ...user, welcomeSent: true });
             log.info("welcome.sent", { userId: user.id, handle: user.handle, to: user.phone });
         },

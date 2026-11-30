@@ -8,11 +8,12 @@ const shipped = loadTemplateRegistry();
 
 describe("shipped template registry", () => {
   it("lists exactly the shipped ids with default present", () => {
-    expect(shipped.ids()).toEqual(["default", "gtm-ai", "propflow-digital-twin"]);
+    expect(shipped.ids()).toEqual(["default", "gtm-ai", "loan-origination", "propflow-digital-twin"]);
     expect(shipped.get(undefined)?.id).toBe(DEFAULT_TEMPLATE_ID);
     expect(shipped.resolve(undefined).id).toBe("default");
     expect(shipped.resolve("gtm-ai").id).toBe("gtm-ai");
     expect(shipped.resolve("propflow-digital-twin").id).toBe("propflow-digital-twin");
+    expect(shipped.resolve("loan-origination").id).toBe("loan-origination");
   });
 
   it("default carries no persona or skills and a light desktop-less footprint", () => {
@@ -49,6 +50,22 @@ describe("shipped template registry", () => {
     expect(t.skills.map((s) => s.name)).toContain("propflow-customer-support");
     expect(t.skills.map((s) => s.name)).toContain("propflow-buyer-nurturing");
     expect(t.skills.map((s) => s.name)).toContain("propflow-deal-tracking");
+    expect(t.model).toEqual({ provider: "openai-compatible", default: "gpt-5.4" });
+    expect(t.env["COMPOSIO_TOOLKITS"]).toBe("gmail,googlecalendar,custom_executor,linear,apollo,custom_oxygen");
+    expect(t.env["COMPOSIO_MODE"]).toBe("router");
+    expect(t.hardware).toEqual({ cpu: 2, ramGb: 4, desktop: false });
+  });
+
+  it("loan-origination carries loan persona, instructions and skills", () => {
+    const t = shipped.resolve("loan-origination");
+    expect(t.title).toBe("Loan Origination");
+    expect(t.persona).toContain("# Role — Loan Origination");
+    expect(t.instructions).toContain("explicit approval");
+    expect(t.skills.map((s) => s.name)).toContain("loan-document-processing");
+    expect(t.skills.map((s) => s.name)).toContain("loan-application-prep");
+    expect(t.skills.map((s) => s.name)).toContain("loan-customer-support");
+    expect(t.skills.map((s) => s.name)).toContain("loan-applicant-nurturing");
+    expect(t.skills.map((s) => s.name)).toContain("loan-deal-tracking");
     expect(t.model).toEqual({ provider: "openai-compatible", default: "gpt-5.4" });
     expect(t.env["COMPOSIO_TOOLKITS"]).toBe("gmail,googlecalendar,custom_executor,linear,apollo,custom_oxygen");
     expect(t.env["COMPOSIO_MODE"]).toBe("router");
