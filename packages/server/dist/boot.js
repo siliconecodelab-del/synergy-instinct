@@ -856,7 +856,7 @@ export async function boot(env, opts = {}) {
                     await fetch(snapshotPushUrl, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ ...snap, handle: config.agent.handle }),
+                        body: JSON.stringify({ ...snap, handle: env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle }),
                     }).catch(() => undefined);
                 }
                 catch {

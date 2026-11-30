@@ -99,6 +99,11 @@ export function loadConfig(state: StateDir, env: NodeJS.ProcessEnv): InstinctCon
   }
   const cfg = withDefaults(state.readJson<Partial<InstinctConfig>>(FILE, {}));
   if (env.INSTINCT_MODEL?.trim()) cfg.model.primary = env.INSTINCT_MODEL.trim();
+  // Like INSTINCT_MODEL, the agent handle is an operator override: a VM or
+  // container image may (re)declare INKBOX_AGENT_HANDLE after config.json was
+  // first written, and a stale persisted handle must not keep the agent from
+  // pushing its snapshot to the gateway.
+  if (env.INKBOX_AGENT_HANDLE?.trim()) cfg.agent.handle = normalizeHandle(env.INKBOX_AGENT_HANDLE);
   // Like INSTINCT_MODEL, the computer mode is an operator override: a VM or
   // container image may (re)declare INSTINCT_COMPUTER after config.json was
   // first written, and a stale persisted mode (e.g. "auto" or "none") must not
