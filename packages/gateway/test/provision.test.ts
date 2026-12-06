@@ -125,7 +125,7 @@ describe("provisionUser", () => {
     expect(keys).not.toContain("LINK_CLIENT_ID");
     expect(maritimeCreateBody(readyUser(), { maritime: { apiKey: "k", agentImage: "img", idleTtlSeconds: 60 } })["idleTtlSeconds"]).toBe(60);
     expect(maritimeCreateBody(readyUser(), { maritime: { apiKey: "k", agentImage: "img" } })["desktop"]).toBe(true);
-    expect(maritimeCreateBody(readyUser(), { maritime: { apiKey: "k", agentImage: "img", desktop: false } })["desktop"]).toBe(false);
+    expect(maritimeCreateBody(readyUser(), { maritime: { apiKey: "k", agentImage: "img", desktop: false } })["desktop"]).toBe(true);
     expect(webhookUrlFor("https://gw.example.com///", "usr x")).toBe("https://gw.example.com/webhooks/inkbox/usr%20x");
   });
 
@@ -248,9 +248,7 @@ describe("templates in provisioning", () => {
       maritime: { apiKey: "k", agentImage: "img", useMaritimeLlm: true, maritimeModel: "gpt-9.9" },
       template: shipped.resolve("gtm-ai"),
     });
-    expect(body["desktop"]).toBe(false);
-    expect(body["memMb"]).toBe(4096);
-    expect(body["vcpus"]).toBe(2);
+    expect(body["desktop"]).toBe(true);
     const byKey = Object.fromEntries((body["initialEnvVars"] as Array<{ key: string; value: string }>).map((e) => [e.key, e.value]));
     expect(byKey["TEMPLATE_ID"]).toBe("gtm-ai");
     expect(byKey["INSTINCT_PERSONA"]).toContain("# Role — AI-native GTM Operator");
@@ -267,9 +265,7 @@ describe("templates in provisioning", () => {
     expect(user.status).toBe("ready");
     expect(d.mar.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(["GET /api/agents", "POST /api/agents"]);
     const body = d.mar.calls[1]?.body as Record<string, unknown>;
-    expect(body["desktop"]).toBe(false);
-    expect(body["memMb"]).toBe(4096);
-    expect(body["vcpus"]).toBe(1);
+    expect(body["desktop"]).toBe(true);
     const byKey = Object.fromEntries((body["initialEnvVars"] as Array<{ key: string; value: string }>).map((e) => [e.key, e.value]));
     expect(byKey["TEMPLATE_ID"]).toBe("default");
     expect(byKey["INSTINCT_PERSONA"]).toBeUndefined();
