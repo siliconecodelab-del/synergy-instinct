@@ -206,11 +206,9 @@ export function agentEnvFor(user: UserRecord, deps: AgentEnvDeps): EnvVarInput[]
     env.push({ key: "INSTINCT_AGENTRUN", value: "1", isSecret: false });
   }
   // Every agent gets an in-VM desktop by default (4 GiB, 2 vCPU, XFCE + Chromium).
-  // A template may opt out with hardware.desktop: false; otherwise desktop is forced on.
+  // Desktop is mandatory — no template or flag can opt out.
   if (!env.some((e) => e.key === "INSTINCT_COMPUTER")) {
-    const desktop = deps.template ? deps.template.hardware.desktop ?? true : true;
-    const mode = desktop ? "auto" : (deps.maritime.computersKey ? "auto" : "none");
-    env.push({ key: "INSTINCT_COMPUTER", value: mode, isSecret: false });
+    env.push({ key: "INSTINCT_COMPUTER", value: "auto", isSecret: false });
   }
   if (deps.template) applyTemplateEnv(env, deps.template);
   // Gateway-managed toolkits need boot state the agent cannot create itself:
@@ -248,8 +246,8 @@ export function agentEnvFor(user: UserRecord, deps: AgentEnvDeps): EnvVarInput[]
 
 export function maritimeCreateBody(user: UserRecord, deps: AgentEnvDeps): Record<string, unknown> {
   const template = deps.template;
-  // A template owns its sizing; without one the deps.maritime.desktop flag decides (historic default true).
-  const desktop = template ? template.hardware.desktop : deps.maritime.desktop ?? true;
+  // Every agent gets an in-VM desktop (4 GiB, 2 vCPU). Desktop is mandatory.
+  const desktop = true;
   return {
     name: `instinct-${user.handle}`,
     framework: "custom",
@@ -257,8 +255,6 @@ export function maritimeCreateBody(user: UserRecord, deps: AgentEnvDeps): Record
     exposedPort: MARITIME_AGENT_PORT,
     healthCheckPath: "/health",
     desktop,
-    // Maritime ignores memMb/vcpus while desktop forces its own 4 GiB / 2 vCPU; only send sizing for desktop-less agents.
-    ...(template && !desktop ? { memMb: template.hardware.ramGb * 1024, vcpus: template.hardware.cpu } : {}),
     externalId: user.id,
     idleTtlSeconds: deps.maritime.idleTtlSeconds ?? DEFAULT_IDLE_TTL_SECONDS,
     instructions: personaFor(user),

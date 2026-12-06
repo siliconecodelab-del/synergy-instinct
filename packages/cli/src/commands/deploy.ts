@@ -24,7 +24,6 @@ export const deployOptions: OptionSpec = {
   idle: { type: "string" },
   model: { type: "string" },
   "maritime-llm": { type: "boolean" },
-  "no-desktop": { type: "boolean" },
   "dry-run": { type: "boolean" },
 };
 
@@ -134,7 +133,7 @@ export async function runDeploy(ctx: CliContext, argv: string[]): Promise<number
     image,
     name: str(values, "name"),
     idleSeconds: num(values, "idle", 900, "deploy"),
-    desktop: !flag(values, "no-desktop"),
+    desktop: true,
     maritimeLlm,
     model: str(values, "model"),
     config,

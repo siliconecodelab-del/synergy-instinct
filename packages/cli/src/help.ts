@@ -77,7 +77,7 @@ export const HELP_GROUPS: HelpGroup[] = [
     entries: [
       {
         name: "deploy",
-        usage: "deploy --image ghcr.io/<you>/open-instinct-agent:<tag> [--name instinct-<handle>] [--idle 900] [--no-desktop] [--maritime-llm] [--model <id>] [--dry-run]",
+        usage: "deploy --image ghcr.io/<you>/open-instinct-agent:<tag> [--name instinct-<handle>] [--idle 900] [--maritime-llm] [--model <id>] [--dry-run]",
         summary: "Create the Maritime agent (own microVM with a desktop) from a built image. Needs MARITIME_API_KEY.",
         example: "instinct deploy --image ghcr.io/maria/open-instinct-agent:latest",
         flags: [
