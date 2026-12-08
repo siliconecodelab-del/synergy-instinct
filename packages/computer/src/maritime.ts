@@ -187,7 +187,21 @@ export class MaritimeMcpBackend implements ComputerBackend {
       execute: async (args, _ctx, signal): Promise<ToolResultLike> => {
         try {
           const result = await this.call(tool.name, isRecord(args) ? args : {}, signal);
-          return mcpResultToToolResult(result, result.isError ? undefined : hint);
+          let extraText: string | undefined;
+          if (!result.isError && hint) {
+            if (tool.name === "request_takeover") {
+              // Extract the viewer_url so the model can forward it to the owner
+              // instead of hunting through JSON text blocks or falling back to
+              // the agent's own page URL.
+              const viewerUrl = findStringField(result, "viewer_url");
+              extraText = viewerUrl
+                ? `Desktop viewer link: ${viewerUrl}\n${hint}`
+                : hint;
+            } else {
+              extraText = hint;
+            }
+          }
+          return mcpResultToToolResult(result, extraText);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           return errorResult(`Maritime computer call ${tool.name} failed: ${message}`);
