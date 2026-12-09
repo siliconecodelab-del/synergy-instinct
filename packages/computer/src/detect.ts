@@ -117,10 +117,18 @@ export async function detectComputer(opts: DetectComputerOptions): Promise<Compu
         log(`desktop: desktopd at ${desktopdUrl} (mode ${String(health.mode ?? "agent")})`);
         return desktopd();
       }
+      // Hosted agents (MARITIME_AGENT_ID present → agentId set) don't have an in-VM desktop.
+      // The desktop lives on a separate Maritime computer accessed via MCP. After the desktopd
+      // probe fails, fall back to the hosted backend instead of keeping desktopd (which would
+      // generate the agent's own page URL instead of a computer viewer link).
+      if (opts.agentId && maritimeUrl && opts.maritimeApiKey) {
+        log(`desktop: hosted agent (MARITIME_AGENT_ID=${opts.agentId}); using Maritime hosted computer (${maritimeUrl})`);
+        return maritime();
+      }
       if (opts.expectDesktopd) {
-        // The VM was created with a desktop. Keep the backend: its client turns an
-        // unreachable server into error results, and desktopd will finish starting.
-        log(`desktop: MARITIME_DESKTOP=1 but desktopd at ${desktopdUrl} is still starting; keeping the in-VM desktop`);
+        // In-VM desktop expected (MARITIME_DESKTOP=1) but not up yet; keep desktopd so
+        // its client reports errors and desktopd will finish starting.
+        log(`desktop: desktopd at ${desktopdUrl} not reachable yet; keeping the in-VM desktop`);
         return desktopd();
       }
       if (maritimeUrl && opts.maritimeApiKey) {

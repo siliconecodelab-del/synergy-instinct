@@ -114,7 +114,31 @@ describe("detectComputer", () => {
     });
     expect(backend?.kind).toBe("desktopd");
     expect(waits).toEqual([1_000, 2_000]);
-    expect(logs.join("\n")).toContain("still starting");
+    expect(logs.join("\n")).toContain("not reachable yet");
+  });
+
+  it("auto with agentId (hosted) falls back to maritime when desktopd is unreachable", async () => {
+    let clock = 0;
+    const waits: number[] = [];
+    const logs: string[] = [];
+    const backend = await detectComputer({
+      mode: "auto",
+      expectDesktopd: true,
+      agentId: "agent-123",
+      externalUserId: "usr_abc",
+      fetchImpl: unreachableFetch(),
+      sleep: async (ms) => {
+        waits.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
+      desktopdWaitMs: 3_000,
+      logger: (m) => logs.push(m),
+      maritimeApiKey: "mk_x",
+      maritimeMcpUrl: "https://mcp.example.com",
+    });
+    expect(backend?.kind).toBe("maritime");
+    expect(logs.join("\n")).toContain("hosted agent");
   });
 
   it("desktopd mode waits for a late start instead of warning", async () => {
