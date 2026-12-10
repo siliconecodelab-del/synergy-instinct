@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_WEBHOOK_EVENTS, InkboxConnectError, InkboxPlanLimitError, InkboxProvisioner } from "../src/provisioner.js";
+import { DEFAULT_WEBHOOK_EVENTS, InkboxConnectError, InkboxHandleExhaustedError, InkboxPlanLimitError, InkboxProvisioner } from "../src/provisioner.js";
 import { InkboxHttpError } from "../src/http.js";
 import { fakeFetch, rawIdentity, type Recorded } from "./fake-fetch.js";
 
@@ -96,6 +96,69 @@ describe("InkboxProvisioner.provisionIdentity", () => {
     const identity = await provisioner(fake).provisionIdentity({ handle: "sam-instinct", displayName: "New user" });
     expect(identity).toMatchObject({ identityId: "new_identity", handle: "sam-instinct-2" });
     expect(fake.calls.every((call) => call.method === "POST")).toBe(true);
+  });
+
+  it("adopts an identity it already owns when the handle answers 409", async () => {
+    const fake = fakeFetch({
+      "POST /api/v1/identities/": { status: 409, body: { detail: { code: "agent_handle_unavailable", blocking_namespace: "identities" } } },
+      "GET /api/v1/identities/sam-instinct": { body: rawIdentity({ id: "ident_orphan", agent_handle: "sam-instinct", imessage_enabled: false }) },
+      "PATCH /api/v1/identities/sam-instinct": { body: rawIdentity({ id: "ident_orphan", agent_handle: "sam-instinct", imessage_enabled: true }) },
+    });
+    const out = await provisioner(fake).provisionIdentity({ handle: "sam-instinct", displayName: "x", canAdopt: () => true });
+    expect(out).toMatchObject({ identityId: "ident_orphan", handle: "sam-instinct", imessageEnabled: true });
+    // One POST, then the lookup that proves ownership, then iMessage turned on — no suffix walk.
+    expect(fake.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/v1/identities/",
+      "GET /api/v1/identities/sam-instinct",
+      "PATCH /api/v1/identities/sam-instinct",
+    ]);
+  });
+
+  it("keeps walking the suffixes when the lookup says the handle is not ours", async () => {
+    const fake = fakeFetch({
+      "GET /api/v1/identities/sam-instinct": { status: 404 },
+      "POST /api/v1/identities/": (req: Recorded) => {
+        const h = (req.body as { agent_handle: string }).agent_handle;
+        return h === "sam-instinct" ? { status: 409, body: { detail: "handle taken" } } : { body: rawIdentity({ id: "ident_new", agent_handle: h }) };
+      },
+    });
+    const out = await provisioner(fake).provisionIdentity({ handle: "sam-instinct", displayName: "x", canAdopt: () => true });
+    expect(out).toMatchObject({ identityId: "ident_new", handle: "sam-instinct-2" });
+    expect(fake.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/v1/identities/",
+      "GET /api/v1/identities/sam-instinct",
+      "POST /api/v1/identities/",
+    ]);
+  });
+
+  it("never looks a handle up when the caller says it could not adopt one", async () => {
+    const fake = fakeFetch({
+      "POST /api/v1/identities/": (req: Recorded) => {
+        const h = (req.body as { agent_handle: string }).agent_handle;
+        return h === "sam-instinct" ? { status: 409, body: { detail: "handle taken" } } : { body: rawIdentity({ id: "ident_new", agent_handle: h }) };
+      },
+    });
+    const out = await provisioner(fake).provisionIdentity({ handle: "sam-instinct", displayName: "x", canAdopt: () => false });
+    expect(out.handle).toBe("sam-instinct-2");
+    expect(fake.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/v1/identities/", "POST /api/v1/identities/"]);
+  });
+
+  it("reports every candidate and Inkbox's last 409 when the whole range is taken", async () => {
+    const fake = fakeFetch({
+      "POST /api/v1/identities/": { status: 409, body: { detail: { code: "agent_handle_unavailable", blocking_namespace: "identities" } } },
+    });
+    const err = await provisioner(fake).provisionIdentity({ handle: "sam-instinct", displayName: "x" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InkboxHandleExhaustedError);
+    const exhausted = err as InkboxHandleExhaustedError;
+    expect(exhausted.base).toBe("sam-instinct");
+    expect(exhausted.attempts).toBe(20);
+    expect(exhausted.lastConflict).toEqual({
+      handle: "sam-instinct-20",
+      detail: '{"code":"agent_handle_unavailable","blocking_namespace":"identities"}',
+    });
+    expect((err as Error).message).toContain('"sam-instinct", "sam-instinct-2" … "sam-instinct-20"');
+    expect((err as Error).message).toContain("agent_handle_unavailable");
+    expect(fake.calls.filter((c) => c.method === "POST")).toHaveLength(20);
   });
 
   it("surfaces other HTTP errors", async () => {

@@ -1,4 +1,4 @@
-import type { InkboxProvisioner } from "@open-instinct/inkbox";
+import { type InkboxProvisioner } from "@open-instinct/inkbox";
 import { type ComposioPlatform } from "./composio.js";
 import { type Logger } from "./logger.js";
 import { type UserRecord, type UserStore } from "./store.js";
@@ -16,6 +16,13 @@ export declare const MARITIME_AGENT_PORT = 18789;
 export declare const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,apollo,custom_oxygen";
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with INSTINCT_MARITIME_MODEL. */
 export declare const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
+/**
+ * The handle to fall back to when Inkbox refuses every candidate for the requested one. Mirrors
+ * `suffixHandle` in the platform's claim-machine function (base + the first 6 characters of the
+ * user id with anything outside `[a-z0-9-]` dropped), so both sides of a handle collision converge
+ * on the same name instead of inventing a new one.
+ */
+export declare function durableHandle(base: string, userId: string): string;
 export interface ProvisionInput {
     name: string;
     phone: string;

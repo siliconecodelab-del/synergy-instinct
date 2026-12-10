@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { InkboxHandleExhaustedError } from "@open-instinct/inkbox";
 import { pushBrain } from "./brain.js";
 import { EXECUTOR_TOOLKIT_NAME, OXYGEN_TOOLKIT_NAME, POSTIZ_TOOLKIT_NAME, POSTIZ_TOOLKIT_SLUG } from "./composio.js";
 import { silentLogger } from "./logger.js";
@@ -16,6 +17,17 @@ export const MARITIME_AGENT_PORT = 18789;
 export const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,apollo,custom_oxygen";
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with INSTINCT_MARITIME_MODEL. */
 export const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
+/**
+ * The handle to fall back to when Inkbox refuses every candidate for the requested one. Mirrors
+ * `suffixHandle` in the platform's claim-machine function (base + the first 6 characters of the
+ * user id with anything outside `[a-z0-9-]` dropped), so both sides of a handle collision converge
+ * on the same name instead of inventing a new one.
+ */
+export function durableHandle(base, userId) {
+    const suffix = userId.replace(/-/g, "").slice(0, 6);
+    const handle = `${base}-${suffix}`.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    return handle.length > 40 ? handle.slice(0, 40).replace(/-+$/g, "") : handle;
+}
 /**
  * The effective Composio toolkit list for one provision: the template's list
  * wins over the fleet default (the same rule applyTemplateEnv applies later).
@@ -131,11 +143,9 @@ export function agentEnvFor(user, deps) {
         env.push({ key: "INSTINCT_AGENTRUN", value: "1", isSecret: false });
     }
     // Every agent gets an in-VM desktop by default (4 GiB, 2 vCPU, XFCE + Chromium).
-    // A template may opt out with hardware.desktop: false; otherwise desktop is forced on.
+    // Desktop is mandatory — no template or flag can opt out.
     if (!env.some((e) => e.key === "INSTINCT_COMPUTER")) {
-        const desktop = deps.template ? deps.template.hardware.desktop ?? true : true;
-        const mode = desktop ? "auto" : (deps.maritime.computersKey ? "auto" : "none");
-        env.push({ key: "INSTINCT_COMPUTER", value: mode, isSecret: false });
+        env.push({ key: "INSTINCT_COMPUTER", value: "auto", isSecret: false });
     }
     if (deps.template)
         applyTemplateEnv(env, deps.template);
@@ -177,8 +187,8 @@ export function agentEnvFor(user, deps) {
 }
 export function maritimeCreateBody(user, deps) {
     const template = deps.template;
-    // A template owns its sizing; without one the deps.maritime.desktop flag decides (historic default true).
-    const desktop = template ? template.hardware.desktop : deps.maritime.desktop ?? true;
+    // Every agent gets an in-VM desktop (4 GiB, 2 vCPU). Desktop is mandatory.
+    const desktop = true;
     return {
         name: `instinct-${user.handle}`,
         framework: "custom",
@@ -186,8 +196,6 @@ export function maritimeCreateBody(user, deps) {
         exposedPort: MARITIME_AGENT_PORT,
         healthCheckPath: "/health",
         desktop,
-        // Maritime ignores memMb/vcpus while desktop forces its own 4 GiB / 2 vCPU; only send sizing for desktop-less agents.
-        ...(template && !desktop ? { memMb: template.hardware.ramGb * 1024, vcpus: template.hardware.cpu } : {}),
         externalId: user.id,
         idleTtlSeconds: deps.maritime.idleTtlSeconds ?? DEFAULT_IDLE_TTL_SECONDS,
         instructions: personaFor(user),
@@ -636,6 +644,52 @@ export async function healOxygenAccount(user, deps, store, log = silentLogger) {
     }
 }
 /**
+ * Create the Inkbox identity for a user, reclaiming one this gateway already owns when Inkbox
+ * refuses the name. Handles are globally unique *and* stay reserved after deletion, so enough
+ * delete/redeploy cycles burn the base handle and its whole `-2 … -20` range; a 409 on its own
+ * cannot tell "ours, orphaned" from "somebody else's", so `canAdopt` asks the store.
+ *
+ * Adoption is limited to a resumed record: a person re-submitting the same handle and phone after
+ * a failed identity step. A brand-new signup never takes over a readable identity, because that
+ * identity may belong to an agent this gateway has no record for (an operator import, say).
+ *
+ * When nothing is reclaimable, retry once on a handle derived from the user id — the same name
+ * claim-machine's own conflict retry would have chosen.
+ */
+async function createIdentity(user, deps, store, log, resumed) {
+    const canAdopt = (handle) => {
+        if (!resumed)
+            return false;
+        const holder = store.byHandle(handle);
+        return !holder || holder.id === user.id;
+    };
+    const attempt = (handle) => deps.inkbox.provisionIdentity({
+        handle,
+        displayName: `${user.name}'s Instinct`,
+        description: `Open Instinct for ${user.name}`,
+        imessage: true,
+        phone: false,
+        canAdopt,
+    });
+    try {
+        return await attempt(user.handle);
+    }
+    catch (err) {
+        if (!(err instanceof InkboxHandleExhaustedError))
+            throw err;
+        const fallback = durableHandle(user.handle, user.id);
+        if (fallback === user.handle)
+            throw err;
+        log.warn("provision.identity_handle_exhausted", {
+            userId: user.id,
+            handle: user.handle,
+            fallback,
+            lastConflict: err.lastConflict,
+        });
+        return attempt(fallback);
+    }
+}
+/**
  * Provision one person end to end. Completed steps are recorded before moving
  * on, so retries reuse the resources already saved for this person.
  */
@@ -643,6 +697,10 @@ export async function provisionUser(input, deps) {
     const log = deps.logger ?? silentLogger;
     const store = deps.store;
     let user = (deps.userId ? store.get(deps.userId) : undefined) ?? store.byHandle(input.handle) ?? blankRecord(input, deps.userId ?? newUserId());
+    // A record we just made cannot vouch for an identity that already exists at Inkbox; only a
+    // record carried over from an earlier run may claim one as its own. Captured before the save
+    // below puts the new record into the store.
+    const resumed = store.get(user.id) !== undefined;
     if (user.status === "ready" && user.maritimeAgentId) {
         // A ready agent keeps its identity, account and agent id — but its env can
         // go stale (new toolkits, an edited template, a rotated key). Re-sync the
@@ -684,13 +742,7 @@ export async function provisionUser(input, deps) {
     user = store.save({ ...user, status: "provisioning", error: undefined });
     try {
         if (!user.identityId) {
-            const identity = await deps.inkbox.provisionIdentity({
-                handle: user.handle,
-                displayName: `${user.name}'s Instinct`,
-                description: `Open Instinct for ${user.name}`,
-                imessage: true,
-                phone: false,
-            });
+            const identity = await createIdentity(user, deps, store, log, resumed);
             user = store.save({ ...user, identityId: identity.identityId, handle: identity.handle });
             log.info("provision.identity", { userId: user.id, handle: user.handle });
         }

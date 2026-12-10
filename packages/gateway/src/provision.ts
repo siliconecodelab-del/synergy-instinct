@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { InkboxProvisioner } from "@open-instinct/inkbox";
+import { InkboxHandleExhaustedError, type InkboxProvisioner, type ProvisionedIdentity } from "@open-instinct/inkbox";
 import { type BrainPushResult, pushBrain } from "./brain.js";
 import { EXECUTOR_TOOLKIT_NAME, OXYGEN_TOOLKIT_NAME, POSTIZ_TOOLKIT_NAME, POSTIZ_TOOLKIT_SLUG, type ComposioPlatform } from "./composio.js";
 import { type Logger, silentLogger } from "./logger.js";
@@ -19,6 +19,18 @@ export const MARITIME_AGENT_PORT = 18789;
 export const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,apollo,custom_oxygen";
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with INSTINCT_MARITIME_MODEL. */
 export const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
+
+/**
+ * The handle to fall back to when Inkbox refuses every candidate for the requested one. Mirrors
+ * `suffixHandle` in the platform's claim-machine function (base + the first 6 characters of the
+ * user id with anything outside `[a-z0-9-]` dropped), so both sides of a handle collision converge
+ * on the same name instead of inventing a new one.
+ */
+export function durableHandle(base: string, userId: string): string {
+  const suffix = userId.replace(/-/g, "").slice(0, 6);
+  const handle = `${base}-${suffix}`.toLowerCase().replace(/[^a-z0-9-]/g, "");
+  return handle.length > 40 ? handle.slice(0, 40).replace(/-+$/g, "") : handle;
+}
 
 export interface ProvisionInput {
   name: string;
@@ -756,6 +768,51 @@ export async function healOxygenAccount(
 }
 
 /**
+ * Create the Inkbox identity for a user, reclaiming one this gateway already owns when Inkbox
+ * refuses the name. Handles are globally unique *and* stay reserved after deletion, so enough
+ * delete/redeploy cycles burn the base handle and its whole `-2 … -20` range; a 409 on its own
+ * cannot tell "ours, orphaned" from "somebody else's", so `canAdopt` asks the store.
+ *
+ * Adoption is limited to a resumed record: a person re-submitting the same handle and phone after
+ * a failed identity step. A brand-new signup never takes over a readable identity, because that
+ * identity may belong to an agent this gateway has no record for (an operator import, say).
+ *
+ * When nothing is reclaimable, retry once on a handle derived from the user id — the same name
+ * claim-machine's own conflict retry would have chosen.
+ */
+async function createIdentity(user: UserRecord, deps: ProvisionDeps, store: UserStore, log: Logger, resumed: boolean): Promise<ProvisionedIdentity> {
+  const canAdopt = (handle: string): boolean => {
+    if (!resumed) return false;
+    const holder = store.byHandle(handle);
+    return !holder || holder.id === user.id;
+  };
+  const attempt = (handle: string): Promise<ProvisionedIdentity> =>
+    deps.inkbox.provisionIdentity({
+      handle,
+      displayName: `${user.name}'s Instinct`,
+      description: `Open Instinct for ${user.name}`,
+      imessage: true,
+      phone: false,
+      canAdopt,
+    });
+
+  try {
+    return await attempt(user.handle);
+  } catch (err) {
+    if (!(err instanceof InkboxHandleExhaustedError)) throw err;
+    const fallback = durableHandle(user.handle, user.id);
+    if (fallback === user.handle) throw err;
+    log.warn("provision.identity_handle_exhausted", {
+      userId: user.id,
+      handle: user.handle,
+      fallback,
+      lastConflict: err.lastConflict,
+    });
+    return attempt(fallback);
+  }
+}
+
+/**
  * Provision one person end to end. Completed steps are recorded before moving
  * on, so retries reuse the resources already saved for this person.
  */
@@ -764,6 +821,10 @@ export async function provisionUser(input: ProvisionInput, deps: ProvisionDeps):
   const store = deps.store;
   let user =
     (deps.userId ? store.get(deps.userId) : undefined) ?? store.byHandle(input.handle) ?? blankRecord(input, deps.userId ?? newUserId());
+  // A record we just made cannot vouch for an identity that already exists at Inkbox; only a
+  // record carried over from an earlier run may claim one as its own. Captured before the save
+  // below puts the new record into the store.
+  const resumed = store.get(user.id) !== undefined;
   if (user.status === "ready" && user.maritimeAgentId) {
     // A ready agent keeps its identity, account and agent id — but its env can
     // go stale (new toolkits, an edited template, a rotated key). Re-sync the
@@ -804,13 +865,7 @@ export async function provisionUser(input: ProvisionInput, deps: ProvisionDeps):
   user = store.save({ ...user, status: "provisioning", error: undefined });
   try {
     if (!user.identityId) {
-      const identity = await deps.inkbox.provisionIdentity({
-        handle: user.handle,
-        displayName: `${user.name}'s Instinct`,
-        description: `Open Instinct for ${user.name}`,
-        imessage: true,
-        phone: false,
-      });
+      const identity = await createIdentity(user, deps, store, log, resumed);
       user = store.save({ ...user, identityId: identity.identityId, handle: identity.handle });
       log.info("provision.identity", { userId: user.id, handle: user.handle });
     }

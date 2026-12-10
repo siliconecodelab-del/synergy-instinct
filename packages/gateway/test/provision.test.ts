@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InkboxProvisioner } from "@open-instinct/inkbox";
-import { DEFAULT_MARITIME_LLM_MODEL, MARITIME_AGENT_PORT, agentEnvFor, agentFileWriter, effectiveToolkits, executorRequested, healOxygenAccount, linkRedirectUriFor, maritimeCreateBody, provisionUser, syncAgentEnv, webhookUrlFor } from "../src/provision.js";
+import { DEFAULT_MARITIME_LLM_MODEL, MARITIME_AGENT_PORT, agentEnvFor, agentFileWriter, durableHandle, effectiveToolkits, executorRequested, healOxygenAccount, linkRedirectUriFor, maritimeCreateBody, provisionUser, syncAgentEnv, webhookUrlFor } from "../src/provision.js";
 import type { ComposioPlatform } from "../src/composio.js";
 import { silentLogger } from "../src/logger.js";
 import { UserStore } from "../src/store.js";
@@ -51,6 +51,69 @@ describe("provisionUser", () => {
     expect(user).toMatchObject({ identityId: "new_identity", handle: "maria-2", phone: input.phone });
     expect(calls.some((call) => call.path === "/api/v1/identities/maria")).toBe(false);
     expect(calls.find((call) => call.path === "/api/v1/api-keys")?.body.scoped_identity_id).toBe("new_identity");
+  });
+
+  it("reclaims an identity it still owns when a retry finds the handle already taken", async () => {
+    const d = deps();
+    const calls: string[] = [];
+    const inkbox = new InkboxProvisioner({ adminApiKey: "test_admin", baseUrl: "https://inkbox.example", fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push(`${method} ${path}`);
+      let value: unknown;
+      let status = 200;
+      if (path === "/api/v1/identities/maria") value = { id: "orphan_identity", agent_handle: "maria", imessage_enabled: true };
+      else if (path === "/api/v1/identities/") {
+        status = 409;
+        value = { detail: { code: "agent_handle_unavailable", blocking_namespace: "identities" } };
+      } else if (path === "/api/v1/api-keys") value = { api_key: "test_scoped" };
+      else if (path.endsWith("/signing-key")) value = method === "GET" ? { configured: false } : { signing_key: "test_signing" };
+      else if (path === "/api/v1/webhooks/subscriptions") value = { id: "new_subscription" };
+      else throw new Error(`Unexpected request: ${method} ${path}`);
+      return new Response(JSON.stringify(value), { status });
+    } });
+    // A record left behind by an earlier failed attempt: the person re-submits the same handle.
+    const prior = d.store.save(readyUser({ identityId: "", identityApiKey: "", signingKey: "", status: "error", error: "Setup did not finish" }));
+    const user = await provisionUser(input, { ...d.deps, inkbox, userId: prior.id });
+    expect(user).toMatchObject({ identityId: "orphan_identity", handle: "maria", status: "ready" });
+    // One POST refused, the lookup that proves the identity is ours, then straight on with the keys.
+    expect(calls.filter((c) => c === "POST /api/v1/identities/")).toHaveLength(1);
+    expect(calls).toContain("GET /api/v1/identities/maria");
+  });
+
+  it("falls back to a user-derived handle when Inkbox refuses every candidate", async () => {
+    const d = deps();
+    const userId = "usr_abcdef12-3456-7890-abcd-ef0123456789";
+    const fallbackHandle = durableHandle("maria", userId);
+    const posted: string[] = [];
+    const inkbox = new InkboxProvisioner({ adminApiKey: "test_admin", baseUrl: "https://inkbox.example", fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      let value: unknown;
+      let status = 200;
+      if (path === "/api/v1/identities/") {
+        posted.push(body.agent_handle);
+        if (body.agent_handle === fallbackHandle) {
+          value = { id: "idn_durable", agent_handle: fallbackHandle, imessage_enabled: true, email_address: `${fallbackHandle}@inkbox.ai` };
+        } else {
+          // The whole numeric range is reserved (deleted handles stay reserved forever).
+          status = 409;
+          value = { detail: { code: "agent_handle_unavailable", blocking_namespace: "identities" } };
+        }
+      } else if (path === "/api/v1/api-keys") value = { api_key: "test_scoped" };
+      else if (path.endsWith("/signing-key")) value = method === "GET" ? { configured: false } : { signing_key: "test_signing" };
+      else if (path === "/api/v1/webhooks/subscriptions") value = { id: "new_subscription" };
+      else throw new Error(`Unexpected request: ${method} ${path}`);
+      return new Response(JSON.stringify(value), { status });
+    } });
+    const user = await provisionUser(input, { ...d.deps, inkbox, userId });
+    expect(posted).toHaveLength(21);
+    expect(posted[0]).toBe("maria");
+    expect(posted[20]).toBe(fallbackHandle);
+    expect(user.handle).toBe(fallbackHandle);
+    expect(user.status).toBe("ready");
   });
 
   it("runs the steps in order and saves a ready record", async () => {
@@ -239,6 +302,20 @@ describe("provisionUser", () => {
     d.mar.queue.push({ body: [] }, 402);
     await expect(provisionUser(input, d.deps)).rejects.toThrow("Maritime 402: status 402");
     expect(d.store.byHandle("maria")?.status).toBe("error");
+  });
+});
+
+describe("durableHandle", () => {
+  it("picks the same name claim-machine's conflict retry would", () => {
+    expect(durableHandle("bongisiphomntambo", "3f2a1b0c-1111-2222-3333-444455556666")).toBe("bongisiphomntambo-3f2a1b");
+    // The suffix is stripped of anything outside [a-z0-9-], exactly as claim-machine does it.
+    expect(durableHandle("maria", "usr_abcdef12-3456-7890-abcd-ef0123456789")).toBe("maria-usrab");
+  });
+
+  it("stays inside Inkbox's handle rules for an over-long base", () => {
+    const handle = durableHandle("a".repeat(60), "3f2a1b0c-1111-2222-3333-444455556666");
+    expect(handle).toHaveLength(40);
+    expect(handle).toMatch(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/);
   });
 });
 

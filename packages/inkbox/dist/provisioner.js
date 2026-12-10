@@ -25,6 +25,26 @@ export class InkboxConnectError extends Error {
         this.name = "InkboxConnectError";
     }
 }
+/**
+ * Every candidate handle came back 409. Inkbox reserves a handle globally and keeps it reserved
+ * after the identity is deleted, so a base that has been through enough delete/redeploy cycles
+ * can exhaust the whole numeric range.
+ */
+export class InkboxHandleExhaustedError extends Error {
+    base;
+    attempts;
+    /** The last 409 Inkbox answered with. Its `code` / `blocking_namespace` say what blocked the name. */
+    lastConflict;
+    constructor(base, attempts, lastConflict) {
+        const candidates = attempts <= 1 ? `"${base}"` : `"${base}", "${base}-2" … "${base}-${attempts}"`;
+        super(`could not find a free handle for "${base}" after ${attempts} attempts — ${candidates} are all already taken on Inkbox` +
+            (lastConflict ? ` (last conflict: @${lastConflict.handle}: ${lastConflict.detail})` : ""));
+        this.name = "InkboxHandleExhaustedError";
+        this.base = base;
+        this.attempts = attempts;
+        this.lastConflict = lastConflict;
+    }
+}
 export const CONNECT_FIRST_MESSAGE_MAX = 160;
 function connectErrorCode(body) {
     if (!body || typeof body !== "object")
@@ -59,6 +79,23 @@ export const DEFAULT_WEBHOOK_EVENTS = [
 ];
 function str(v) {
     return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+/**
+ * The reason Inkbox gave for a 409, as compactly as it can be said. `detail` may be a plain
+ * sentence or the `{ code, blocking_namespace }` envelope; both end up in the error a user sees,
+ * because a bare "409" says nothing about which of the two it was.
+ */
+function conflictDetail(err) {
+    const detail = errorDetail(err.body);
+    if (detail)
+        return detail;
+    const body = err.body;
+    if (body && typeof body === "object" && "detail" in body) {
+        const nested = body.detail;
+        if (nested && typeof nested === "object")
+            return JSON.stringify(nested);
+    }
+    return `HTTP ${err.status}`;
 }
 function toProvisioned(raw) {
     const phone = raw.phone_number && typeof raw.phone_number === "object" ? raw.phone_number : undefined;
@@ -113,14 +150,10 @@ export class InkboxProvisioner {
         const base = input.handle.replace(/^@+/, "").toLowerCase();
         const wantIMessage = input.imessage ?? true;
         const existing = input.reuseExisting ? await this.getIdentity(base) : undefined;
-        if (existing) {
-            if (wantIMessage && !existing.imessageEnabled) {
-                const raw = await this.rest.request("PATCH", `/identities/${encodeURIComponent(base)}`, { imessage_enabled: true });
-                return toProvisioned(raw);
-            }
-            return existing;
-        }
+        if (existing)
+            return this.adopt(existing, wantIMessage);
         let withPhone = input.phone ?? false;
+        let lastConflict;
         for (let attempt = 1; attempt <= 20; attempt++) {
             const handle = attempt === 1 ? base : `${base}-${attempt}`;
             const body = { agent_handle: handle, display_name: input.displayName, imessage_enabled: wantIMessage };
@@ -135,8 +168,16 @@ export class InkboxProvisioner {
             catch (err) {
                 if (!(err instanceof InkboxHttpError))
                     throw err;
-                if (err.status === 409)
+                if (err.status === 409) {
+                    // Keep Inkbox's answer: the envelope is the only place the blocking reason survives.
+                    lastConflict = { handle, detail: conflictDetail(err) };
+                    if (input.canAdopt && (await input.canAdopt(handle))) {
+                        const owned = await this.getIdentity(handle);
+                        if (owned)
+                            return this.adopt(owned, wantIMessage);
+                    }
                     continue;
+                }
                 if (err.status === 402) {
                     throw new InkboxPlanLimitError(`Inkbox plan limit reached while creating "${handle}". Upgrade at ${this.billingUrl}.`, this.billingUrl, errorDetail(err.body));
                 }
@@ -149,7 +190,15 @@ export class InkboxProvisioner {
                 throw err;
             }
         }
-        throw new Error(`could not find a free handle for "${base}" after 20 attempts`);
+        throw new InkboxHandleExhaustedError(base, 20, lastConflict);
+    }
+    /** Taking over an identity must still honor the iMessage request that came with the signup. */
+    async adopt(existing, wantIMessage) {
+        if (wantIMessage && !existing.imessageEnabled) {
+            const raw = await this.rest.request("PATCH", `/identities/${encodeURIComponent(existing.handle)}`, { imessage_enabled: true });
+            return toProvisioned(raw);
+        }
+        return existing;
     }
     /** Identity-scoped key for the agent process. Shown once; store it in the agent's env. */
     async mintIdentityKey(identityId, label) {
