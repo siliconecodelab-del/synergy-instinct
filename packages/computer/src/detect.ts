@@ -111,19 +111,19 @@ export async function detectComputer(opts: DetectComputerOptions): Promise<Compu
     case "maritime":
       return maritime();
     case "auto": {
+      // Hosted agents (MARITIME_AGENT_ID → agentId set) run on Maritime VMs without an
+      // in-VM desktop. Their desktop is a separate Maritime computer accessed via MCP.
+      // Prefer the hosted backend so takeover returns a computer viewer link
+      // (https://maritime.sh/computer/<id>?t=<token>) instead of the agent page URL.
+      if (opts.agentId && maritimeUrl && opts.maritimeApiKey) {
+        log(`desktop: hosted agent (MARITIME_AGENT_ID=${opts.agentId}); using Maritime hosted computer (${maritimeUrl})`);
+        return maritime();
+      }
       // With the platform flag a slow start is expected, so the probe gets the full budget.
       const health = await probe(opts.expectDesktopd ? waitMs : 0);
       if (health) {
         log(`desktop: desktopd at ${desktopdUrl} (mode ${String(health.mode ?? "agent")})`);
         return desktopd();
-      }
-      // Hosted agents (MARITIME_AGENT_ID present → agentId set) don't have an in-VM desktop.
-      // The desktop lives on a separate Maritime computer accessed via MCP. After the desktopd
-      // probe fails, fall back to the hosted backend instead of keeping desktopd (which would
-      // generate the agent's own page URL instead of a computer viewer link).
-      if (opts.agentId && maritimeUrl && opts.maritimeApiKey) {
-        log(`desktop: hosted agent (MARITIME_AGENT_ID=${opts.agentId}); using Maritime hosted computer (${maritimeUrl})`);
-        return maritime();
       }
       if (opts.expectDesktopd) {
         // In-VM desktop expected (MARITIME_DESKTOP=1) but not up yet; keep desktopd so
