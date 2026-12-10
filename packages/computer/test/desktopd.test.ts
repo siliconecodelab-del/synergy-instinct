@@ -67,7 +67,7 @@ describe("desktopd tools", () => {
       expect(tool.spec.name).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
     }
     expect(backend.kind).toBe("desktopd");
-    expect(backend.dashboardLink()).toBe("https://maritime.sh/dashboard/agents/agt_1");
+    expect(backend.dashboardLink()).toBe("https://maritime.sh/agents/agt_1");
     expect(backend.describe()).toContain("127.0.0.1:5911");
   });
 

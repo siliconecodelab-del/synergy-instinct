@@ -198,9 +198,7 @@ export class DesktopdBackend implements ComputerBackend {
 
   /** The page where the owner sees the live desktop and the takeover banner. */
   dashboardLink(): string {
-    // `/dashboard/agents/<id>` is the agent page that has the Desktop view; plain
-    // `/agents/<id>` falls through to the Maritime homepage.
-    return this.agentId ? `${this.dashboardUrl}/dashboard/agents/${this.agentId}` : this.dashboardUrl;
+    return this.agentId ? `${this.dashboardUrl}/agents/${this.agentId}` : this.dashboardUrl;
   }
 
   async tools(): Promise<RegisteredTool[]> {
