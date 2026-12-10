@@ -93,7 +93,7 @@ calls `request_takeover { reason }`:
 1. desktopd flips to `human` mode and stops serving screenshots to the agent. Input actions are
    refused with `human_in_control`; `screenshot` returns `{ blocked: true }`. The agent sees
    nothing the owner does.
-2. The owner opens the agent in the Maritime dashboard (`https://maritime.sh/agents/<id>`), where
+2. The owner opens the agent in the Maritime dashboard (`https://maritime.sh/dashboard/agents/<id>`), where
    the live desktop shows a banner with the reason and Done / Failed buttons, does the step, and
    clicks one of them.
 3. desktopd returns to `agent` mode. `Done` returns `{ success: true, screenshot }`; `Failed`
