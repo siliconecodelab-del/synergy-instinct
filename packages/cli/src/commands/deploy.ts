@@ -9,6 +9,7 @@ import type { CliContext } from "../context.js";
 import { CliError, fetchOf } from "../io.js";
 import {
   DEFAULT_MARITIME_LLM_MODEL,
+  DEFAULT_MODEL,
   MARITIME_AGENT_PORT,
   createAgent,
   dashboardUrl,
@@ -60,7 +61,7 @@ export function modelSpecFor(input: Pick<DeployInput, "maritimeLlm" | "model" | 
     const id = input.model?.trim() || input.env.INSTINCT_MARITIME_MODEL?.trim() || DEFAULT_MARITIME_LLM_MODEL;
     return id.includes("/") ? id : `openai-compatible/${id}`;
   }
-  return input.model?.trim() || input.config.model.primary;
+  return input.model?.trim() || input.config.model.primary || DEFAULT_MODEL;
 }
 
 /** Builds the POST /api/agents body. Pure so tests can check it without HTTP. */
@@ -84,6 +85,7 @@ export function buildCreateBody(input: DeployInput): CreateAgentBody {
   pushVar(vars, "INKBOX_BASE_URL", env.INKBOX_BASE_URL, false);
   pushVar(vars, "INKBOX_SIGNING_KEY", secrets?.signingKey ?? env.INKBOX_SIGNING_KEY, true);
   pushVar(vars, "ANTHROPIC_API_KEY", env.ANTHROPIC_API_KEY, true);
+  pushVar(vars, "XIAOMI_TOKEN_PLAN_SGP_API_KEY", env.XIAOMI_TOKEN_PLAN_SGP_API_KEY, true);
   if (!input.maritimeLlm) {
     // With the Maritime LLM, Maritime injects these itself; sending our own would shadow them.
     pushVar(vars, "OPENAI_API_KEY", env.OPENAI_API_KEY, true);

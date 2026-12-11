@@ -73,6 +73,8 @@ export interface GatewayEnv {
   templateWebhookSigningKey?: string;
   /** MARITIME_COMPUTERS_API_KEY: operator-minted computers-scoped key; wins over the gateway's own mint. */
   maritimeComputersKey?: string;
+  /** MIMO_API_KEY: Xiaomi MiMo Token Plan API key forwarded to every agent as XIAOMI_TOKEN_PLAN_SGP_API_KEY. */
+  mimoApiKey?: string;
   /** GITHUB_TOKEN: fleet fallback for brain pushes into public repos (a person's token always wins). */
   githubToken?: string;
 }
@@ -157,6 +159,7 @@ export function readEnv(env: NodeJS.ProcessEnv): GatewayEnv {
     adminToken: env["GATEWAY_ADMIN_TOKEN"] || undefined,
     templateWebhookSigningKey: env["GATEWAY_TEMPLATE_WEBHOOK_SIGNING_KEY"] || undefined,
     maritimeComputersKey: env["MARITIME_COMPUTERS_API_KEY"] || undefined,
+    mimoApiKey: env["MIMO_API_KEY"] || undefined,
     githubToken: env["GITHUB_TOKEN"] || undefined,
   };
 }
@@ -272,6 +275,7 @@ export async function startGateway(cfg: GatewayEnv): Promise<GatewayServer> {
       idleTtlSeconds: cfg.idleTtlSeconds,
       useMaritimeLlm: cfg.useMaritimeLlm,
       maritimeModel: cfg.maritimeModel,
+      mimoApiKey: cfg.mimoApiKey,
       computersKey,
       extraEnv: agentExtraEnv(cfg),
     },

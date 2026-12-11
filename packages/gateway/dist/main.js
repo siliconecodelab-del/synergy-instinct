@@ -97,6 +97,7 @@ export function readEnv(env) {
         adminToken: env["GATEWAY_ADMIN_TOKEN"] || undefined,
         templateWebhookSigningKey: env["GATEWAY_TEMPLATE_WEBHOOK_SIGNING_KEY"] || undefined,
         maritimeComputersKey: env["MARITIME_COMPUTERS_API_KEY"] || undefined,
+        mimoApiKey: env["MIMO_API_KEY"] || undefined,
         githubToken: env["GITHUB_TOKEN"] || undefined,
     };
 }
@@ -209,6 +210,7 @@ export async function startGateway(cfg) {
             idleTtlSeconds: cfg.idleTtlSeconds,
             useMaritimeLlm: cfg.useMaritimeLlm,
             maritimeModel: cfg.maritimeModel,
+            mimoApiKey: cfg.mimoApiKey,
             computersKey,
             extraEnv: agentExtraEnv(cfg),
         },

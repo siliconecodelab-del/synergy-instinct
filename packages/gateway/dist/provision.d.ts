@@ -16,6 +16,8 @@ export declare const MARITIME_AGENT_PORT = 18789;
 export declare const DEFAULT_COMPOSIO_TOOLKITS = "gmail,googlecalendar,googlecontacts,linear,apollo,custom_oxygen";
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with INSTINCT_MARITIME_MODEL. */
 export declare const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
+/** Default model for agents that do not use Maritime's metered LLM. */
+export declare const DEFAULT_MODEL = "xiaomi-token-plan-sgp/mimo-v2.6-pro";
 /**
  * The handle to fall back to when Inkbox refuses every candidate for the requested one. Mirrors
  * `suffixHandle` in the platform's claim-machine function (base + the first 6 characters of the
@@ -45,6 +47,8 @@ export interface MaritimeProvisionOptions {
     useMaritimeLlm?: boolean;
     /** Model id behind `openai-compatible/`. Default DEFAULT_MARITIME_LLM_MODEL. */
     maritimeModel?: string;
+    /** Token Plan API key for Xiaomi MiMo (token-plan-sgp region). */
+    mimoApiKey?: string;
     /**
      * A narrow `scopes:["computers"]` API key handed to agents as their own
      * MARITIME_API_KEY, so the fleet key never reaches an agent. Absent means

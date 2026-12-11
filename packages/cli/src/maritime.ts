@@ -16,6 +16,7 @@ export const MARITIME_APP_URL = "https://maritime.sh";
 export const MARITIME_AGENT_PORT = 18789;
 /** A model id Maritime's metered OpenAI-compatible proxy serves. Override with --model or INSTINCT_MARITIME_MODEL. */
 export const DEFAULT_MARITIME_LLM_MODEL = "gpt-5.4";
+export const DEFAULT_MODEL = "xiaomi-token-plan-sgp/mimo-v2.6-pro";
 
 export interface MaritimeEnvVar {
   key: string;
