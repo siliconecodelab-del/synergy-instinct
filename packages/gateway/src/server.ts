@@ -672,6 +672,50 @@ export function createGateway(opts: GatewayOptions): GatewayServer {
   }
 
   /**
+   * GET /api/admin/health/<userId>
+   * Returns whether the gateway user exists and whether a snapshot is stored
+   * for them. Used by the frontend to detect zombie machine records before
+   * offering "Save as Template". Admin-token protected.
+   */
+  async function handleAdminHealth(
+    req: IncomingMessage,
+    res: ServerResponse,
+    userId: string,
+  ): Promise<void> {
+    if (!opts.adminToken) return json(res, 503, { error: "admin api is not configured" });
+    const auth = typeof req.headers["authorization"] === "string" ? req.headers["authorization"] : "";
+    const token = auth.replace(/^Bearer\s+/i, "");
+    if (!secretMatches(token, opts.adminToken)) {
+      log.warn("admin.health.unauthorized", { path: req.url });
+      return json(res, 401, { error: "unauthorized" });
+    }
+    const user = opts.store.get(userId);
+    if (!user) return json(res, 404, { error: "unknown user" });
+
+    // Look up the snapshot by handle (same chain the snapshot endpoint uses).
+    const snapHandle = user.handle;
+    let hasSnapshot = false;
+    try {
+      const snapFile = join(opts.store.dir, "agent-snapshots.json");
+      if (existsSync(snapFile)) {
+        const snaps = JSON.parse(readFileSync(snapFile, "utf8")) as Record<string, unknown>;
+        hasSnapshot = Boolean(snaps[snapHandle]);
+      }
+    } catch {
+      /* treat as no snapshot */
+    }
+
+    return json(res, 200, {
+      ok: true,
+      userId: user.id,
+      handle: user.handle,
+      status: user.status,
+      hasSnapshot,
+      hasMaritimeAgent: Boolean(user.maritimeAgentId),
+    });
+  }
+
+  /**
    * POST /connect/<userId> — the connect page's connections form (brain + Postiz).
    * Empty repo clears the brain (and its token); an empty token or Postiz key
    * keeps the saved one; the Postiz checkbox removes it. The brain push and the
@@ -1044,6 +1088,10 @@ export function createGateway(opts: GatewayOptions): GatewayServer {
     if (parts[0] === "api" && parts[1] === "admin" && parts[2] === "reprovision" && parts.length === 4) {
       if (method !== "POST") throw new HttpError(405, "method not allowed");
       return handleAdminReprovision(req, res, decodeURIComponent(parts[3] ?? ""));
+    }
+    if (parts[0] === "api" && parts[1] === "admin" && parts[2] === "health" && parts.length === 4) {
+      if (method !== "GET") throw new HttpError(405, "method not allowed");
+      return handleAdminHealth(req, res, decodeURIComponent(parts[3] ?? ""));
     }
     if (parts[0] === "api" && parts[1] === "admin" && parts[2] === "users" && parts.length === 4) {
       if (method !== "DELETE") throw new HttpError(405, "method not allowed");
