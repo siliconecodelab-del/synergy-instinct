@@ -964,6 +964,7 @@ export async function boot(env: NodeJS.ProcessEnv, opts: BootOptions = {}): Prom
     const gatewayBaseUrl = env.GATEWAY_PUBLIC_URL?.replace(/\/+$/, "");
     if (gatewayBaseUrl) {
       const snapshotPushUrl = `${gatewayBaseUrl}/api/agent/snapshot-push`;
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
       snapshotPush = async (snap: {
         config: InstinctConfig;
         persona?: string;
@@ -971,15 +972,23 @@ export async function boot(env: NodeJS.ProcessEnv, opts: BootOptions = {}): Prom
         skills: Array<{ name: string; description: string; visibility: "public" | "private" }>;
         snapshotAt: string;
       }) => {
-        try {
-          await fetch(snapshotPushUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...snap, handle: env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle }),
-          }).catch(() => undefined);
-        } catch {
-          // fire and forget
+        let lastError: Error | undefined;
+        // Retry up to 3 times with exponential backoff (1s, 2s) to survive
+        // transient gateway unavailability on agent boot.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await fetch(snapshotPushUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...snap, handle: env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle }),
+            });
+            return; // success
+          } catch (err) {
+            lastError = err as Error;
+            if (attempt < 2) await sleep(1000 * (attempt + 1));
+          }
         }
+        log(`snapshot.push_failed: ${env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle}: ${lastError?.message}`);
       };
       const initialSnap = await snapshot();
       void snapshotPush({ ...initialSnap, snapshotAt: new Date().toISOString() });
