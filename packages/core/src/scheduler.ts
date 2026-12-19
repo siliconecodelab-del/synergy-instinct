@@ -367,7 +367,17 @@ export class Scheduler {
    * Every await inside the tick is bounded: a VM checkpoint can freeze a model call
    * mid-flight, and an await that never resolves after thaw would leave `running`
    * stuck true and silently disable scheduling until the process restarts.
+   *
+   * `tick()` is also public so an HTTP handler can force a catch-up tick on each
+   * request: Maritime `byo_sync` triggers wake the VM but do not deliver the
+   * scheduled prompt to `/chat`, so the in-process timer is the only thing that can
+   * fire schedules — and `setInterval` does not survive VM checkpoint/restore.
    */
+  /** Run one scheduler tick immediately, e.g. to catch up after VM wake/restore. */
+  tick: () => Promise<void> = async () => {
+    // placeholder; replaced by start()
+  };
+
   start(onFire: (entry: ScheduleEntry) => Promise<void>, intervalMs = 30_000): () => void {
     let running = false;
     const tick = async (): Promise<void> => {
@@ -387,6 +397,7 @@ export class Scheduler {
         running = false;
       }
     };
+    this.tick = tick;
     const timer = setInterval(() => void tick(), intervalMs);
     timer.unref?.();
     void tick();

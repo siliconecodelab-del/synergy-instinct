@@ -41,7 +41,7 @@ export interface HttpApp {
   state?: StateDir;
   hydrateInbound?(msg: InboundMessage): Promise<InboundMessage>;
   runtime: Pick<AgentRuntime, "handleInbound" | "stats"> & Partial<Pick<AgentRuntime, "runScheduled" | "runSystemTask">>;
-  scheduler: Pick<Scheduler, "toMaritimeSchedules"> & Partial<Pick<Scheduler, "list" | "markRan">>;
+  scheduler: Pick<Scheduler, "toMaritimeSchedules"> & Partial<Pick<Scheduler, "list" | "markRan" | "tick">>;
   config: InstinctConfig;
   computerKind?: string;
   appsConnected?: string[];
@@ -354,6 +354,11 @@ export function createHttpServer(app: HttpApp, opts: HttpServerOptions = {}): ht
   });
 
   async function route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // Catch up any overdue schedules on every request. Maritime `byo_sync` triggers
+    // wake the VM but deliver no prompt to /chat, so the in-process timer is the
+    // only scheduler — and setInterval does not survive VM checkpoint/restore.
+    void app.scheduler.tick?.();
+
     const url = new URL(req.url ?? "/", "http://localhost");
     const method = req.method ?? "GET";
     const path = url.pathname.replace(/\/+$/, "") || "/";

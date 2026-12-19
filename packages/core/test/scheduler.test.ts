@@ -191,4 +191,24 @@ describe("Scheduler store", () => {
     expect(fired).toEqual([a.id, b.id]);
     expect(s.get(b.id)?.enabled).toBe(false);
   });
+
+  it("tick() runs due schedules when called externally (wake catch-up)", async () => {
+    const s = new Scheduler(tempState(), { now: () => new Date("2026-10-03T12:00:00Z") });
+    // Only a future entry at construction; nothing due yet.
+    const future = s.create({ enabled: true, prompt: "future", nextRunAt: "2026-10-03T13:00:00Z" });
+    const fired: string[] = [];
+    const stop = s.start(async (e) => fired.push(e.id), 1000);
+    // Let the construction-time tick settle (nothing due).
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fired).toEqual([]);
+    expect(s.get(future.id)?.enabled).toBe(true);
+    // Now create a due entry and catch it with an external tick().
+    const a = s.create({ enabled: true, prompt: "due", nextRunAt: "2026-10-03T11:00:00Z" });
+    await s.tick();
+    expect(fired).toEqual([a.id]);
+    expect(s.get(a.id)?.enabled).toBe(false);
+    // Future entry untouched.
+    expect(s.get(future.id)?.enabled).toBe(true);
+    stop();
+  });
 });
