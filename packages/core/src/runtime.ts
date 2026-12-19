@@ -1030,7 +1030,16 @@ export class AgentRuntime {
       this.deps.audit.append({ kind: "error", conversationKey: originKey, principal: principal.id, detail: { message: "No way to reach the owner: no phone and no prior conversation" } });
       return;
     }
-    const sent = await this.safeSend(out, principal, originKey);
+    let sent: boolean;
+    try {
+      sent = await this.safeSend(out, principal, originKey);
+    } catch (error) {
+      // No iMessage assignment (or a dead thread) must not swallow the nudge: the owner
+      // also has an email, and an email that arrives beats an iMessage that never does.
+      const email = this.deps.config.owner.emails[0];
+      if (!email || out.channel === "email") throw error;
+      sent = await this.safeSend({ channel: "email", to: email, text: out.text }, principal, originKey);
+    }
     if (!sent) return;
     if (opts.approvalToken) this.deps.approvals.markPrompted(opts.approvalToken);
     else this.deps.approvals.clearPrompted();

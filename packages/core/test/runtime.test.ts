@@ -224,6 +224,21 @@ describe("AgentRuntime.handleInbound", () => {
     expect(h.deps.audit.read({ kinds: ["outbound"] })).toHaveLength(1);
   });
 
+  it("falls back to email when the owner's iMessage send fails (no assignment)", async () => {
+    const config = testConfig({ emails: ["owner@example.com"] });
+    const h = harness({ deps: { config } });
+    const attempts: string[] = [];
+    h.deps.outbox.send = async (msg) => {
+      attempts.push(msg.channel);
+      if (msg.channel === "imessage") throw new Error('404 {"error":"imessage_no_assignment"}');
+    };
+    const ok = await h.runtime.relayToOwner("Pending approvals need you", "schedule:s_test");
+    expect(ok).toBe(true);
+    expect(attempts).toEqual(["imessage", "email"]);
+    const outbound = h.deps.audit.read({ kinds: ["outbound"] });
+    expect(outbound.at(-1)?.detail).toMatchObject({ channel: "email", to: "owner@example.com" });
+  });
+
   it("texts a one-line ack into an iMessage thread when the reply passes the budget and ackSlowReplies is on", async () => {
     const config = testConfig();
     config.features.ackSlowReplies = true;

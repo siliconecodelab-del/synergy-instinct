@@ -851,17 +851,27 @@ export async function boot(env, opts = {}) {
         const gatewayBaseUrl = env.GATEWAY_PUBLIC_URL?.replace(/\/+$/, "");
         if (gatewayBaseUrl) {
             const snapshotPushUrl = `${gatewayBaseUrl}/api/agent/snapshot-push`;
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             snapshotPush = async (snap) => {
-                try {
-                    await fetch(snapshotPushUrl, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ ...snap, handle: env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle }),
-                    }).catch(() => undefined);
+                let lastError;
+                // Retry up to 3 times with exponential backoff (1s, 2s) to survive
+                // transient gateway unavailability on agent boot.
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    try {
+                        await fetch(snapshotPushUrl, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ ...snap, handle: env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle }),
+                        });
+                        return; // success
+                    }
+                    catch (err) {
+                        lastError = err;
+                        if (attempt < 2)
+                            await sleep(1000 * (attempt + 1));
+                    }
                 }
-                catch {
-                    // fire and forget
-                }
+                log(`snapshot.push_failed: ${env.INKBOX_AGENT_HANDLE?.trim() || config.agent.handle}: ${lastError?.message}`);
             };
             const initialSnap = await snapshot();
             void snapshotPush({ ...initialSnap, snapshotAt: new Date().toISOString() });

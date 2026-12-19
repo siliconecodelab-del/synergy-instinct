@@ -215,11 +215,17 @@ function newId(): string {
 export class Scheduler {
   private readonly state: StateDir;
   private readonly now: () => Date;
+  /** Bound for the condition scan inside one tick (see `start`). */
+  private readonly tickTimeoutMs: number;
+  /** Bound for one job's `onFire` inside one tick (see `start`). */
+  private readonly fireTimeoutMs: number;
   private conditionEvaluator?: (entry: ScheduleEntry) => Promise<boolean>;
 
-  constructor(state: StateDir, opts: { now?: () => Date } = {}) {
+  constructor(state: StateDir, opts: { now?: () => Date; tickTimeoutMs?: number; fireTimeoutMs?: number } = {}) {
     this.state = state;
     this.now = opts.now ?? (() => new Date());
+    this.tickTimeoutMs = opts.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
+    this.fireTimeoutMs = opts.fireTimeoutMs ?? DEFAULT_FIRE_TIMEOUT_MS;
   }
 
   /** Set the condition evaluator after construction (useful for forward references). */
@@ -357,6 +363,10 @@ export class Scheduler {
   /**
    * Poll for due entries. Each is marked as run before `onFire` so a slow job cannot
    * fire twice. Returns a stop function. The timer never keeps the process alive.
+   *
+   * Every await inside the tick is bounded: a VM checkpoint can freeze a model call
+   * mid-flight, and an await that never resolves after thaw would leave `running`
+   * stuck true and silently disable scheduling until the process restarts.
    */
   start(onFire: (entry: ScheduleEntry) => Promise<void>, intervalMs = 30_000): () => void {
     let running = false;
@@ -364,10 +374,11 @@ export class Scheduler {
       if (running) return;
       running = true;
       try {
-        for (const entry of await this.due()) {
+        const entries = await withTimeout(this.due(), this.tickTimeoutMs, "due()");
+        for (const entry of entries) {
           this.markRan(entry.id);
           try {
-            await onFire(entry);
+            await withTimeout(onFire(entry), this.fireTimeoutMs, `onFire(${entry.id})`);
           } catch {
             // The job owner (runtime) audits failures; the loop must keep going.
           }
@@ -381,4 +392,27 @@ export class Scheduler {
     void tick();
     return () => clearInterval(timer);
   }
+}
+
+/** Bound for the condition scan; local work, so a few seconds is already generous. */
+const DEFAULT_TICK_TIMEOUT_MS = 60_000;
+/** Bound for one job's model call; longer jobs are re-fired by their next occurrence. */
+const DEFAULT_FIRE_TIMEOUT_MS = 300_000;
+
+/** Resolve with `p`, or reject once `ms` passes — a frozen promise must not hold the tick. */
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`scheduler: ${what} timed out after ${ms}ms`)), ms);
+    timer.unref?.();
+    p.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
 }

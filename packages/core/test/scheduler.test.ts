@@ -174,4 +174,21 @@ describe("Scheduler store", () => {
     expect(fired).toEqual([a.id]);
     expect(s.get(a.id)?.enabled).toBe(false);
   });
+
+  it("start() keeps firing when onFire never resolves (a frozen model call must not kill the scheduler)", async () => {
+    const s = new Scheduler(tempState(), { now: () => new Date("2026-10-03T12:00:00Z"), fireTimeoutMs: 30 });
+    const a = s.create({ enabled: true, prompt: "hangs", nextRunAt: "2026-10-03T11:00:00Z" });
+    const b = s.create({ enabled: true, prompt: "second", nextRunAt: "2026-10-03T11:00:00Z" });
+    const fired: string[] = [];
+    const stop = s.start(async (e) => {
+      fired.push(e.id);
+      if (e.id === a.id) return new Promise<void>(() => {}); // never settles
+      return Promise.resolve();
+    }, 20);
+    await new Promise((r) => setTimeout(r, 150));
+    stop();
+    // The hung job is abandoned after fireTimeoutMs and the loop moves on.
+    expect(fired).toEqual([a.id, b.id]);
+    expect(s.get(b.id)?.enabled).toBe(false);
+  });
 });
